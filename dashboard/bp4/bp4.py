@@ -2,6 +2,7 @@
 import sys
 from importlib import reload
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -23,6 +24,47 @@ relationship_view=reload(relationship_view)
 national_temperature=production_weather.national_temperature
 production_temperature_figure=production_weather.production_temperature_figure
 REGION_ORDER=reference().region.drop_duplicates().tolist()
+REGION_NAMES = {
+    "Đồng bằng sông Cửu Long": "Mekong Delta",
+    "Đồng bằng sông Hồng": "Red River Delta",
+    "Bắc Trung Bộ": "North Central Coast",
+    "Trung du và miền núi phía Bắc": "Northern Midlands & Mountains",
+    "Duyên hải Nam Trung Bộ": "South Central Coast",
+    "Tây Nguyên": "Central Highlands",
+    "Đông Nam Bộ": "Southeast",
+}
+if set(REGION_ORDER) != set(REGION_NAMES):
+    raise ValueError("The BP4 region labels do not match the historical reference")
+
+
+def display_region(value):
+    if isinstance(value, str):
+        return REGION_NAMES.get(value, value)
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind not in "OUS":
+            return value
+        return np.array([display_region(item) for item in value], dtype=object)
+    if isinstance(value, (list, tuple)):
+        return type(value)(display_region(item) for item in value)
+    return value
+
+
+def display_figure_regions(fig):
+    for trace in fig.data:
+        trace.name = display_region(trace.name)
+        trace.legendgroup = display_region(trace.legendgroup)
+        for field in ("x", "y", "customdata"):
+            value = getattr(trace, field, None)
+            if value is not None:
+                setattr(trace, field, display_region(value))
+        if trace.hovertemplate:
+            for original, english in REGION_NAMES.items():
+                trace.hovertemplate = trace.hovertemplate.replace(original, english)
+    for axis_name in ("xaxis", "yaxis"):
+        axis = getattr(fig.layout, axis_name)
+        if axis.categoryarray:
+            axis.categoryarray = display_region(axis.categoryarray)
+    return fig
 
 SECTIONS = ["Historical Climate & Rice Production Overview", "Climate-Production Diagnostic Relationships",
             "Abnormal Year Investigation", "Diagnostic Findings"]
@@ -41,6 +83,7 @@ def analysis(r,c):
 
 def style_chart(fig):
     production_weather.order_region_legends(fig,REGION_ORDER)
+    display_figure_regions(fig)
     fig.update_layout(
         template="plotly_white",
         height=fig.layout.height or 420,
@@ -64,6 +107,7 @@ def chart(fig,key):
 
 def table(frame,name):
     if frame.empty: st.info(bi.INSUFFICIENT); return
+    frame = frame.replace(REGION_NAMES)
     st.dataframe(frame,hide_index=True,width="stretch")
     st.download_button("Download "+name,frame.to_csv(index=False).encode("utf-8-sig"),name+".csv","text/csv",key="csv_"+name)
 
@@ -137,7 +181,8 @@ def render():
         a,d,e=st.columns(3)
         measure_option=a.selectbox("Measure",["Rainfall and Temperature","Rainfall","Temperature"],key="bp4_overlay_measure")
         measures=["Temperature","Rainfall"] if measure_option=="Rainfall and Temperature" else [measure_option]
-        production_scope=d.selectbox("Production comparison",["All Regions",*REGION_ORDER],key="bp4_overlay_scope")
+        production_scope=d.selectbox("Production comparison",["All Regions",*REGION_ORDER],
+                                     format_func=display_region,key="bp4_overlay_scope")
         value_mode=e.selectbox("Weather values",["Average","Anomaly"],key="bp4_overlay_value_mode")
         use_anomaly=value_mode=="Anomaly"
         national=production_scope=="All Regions"
@@ -179,7 +224,8 @@ def render():
         # st.caption(f"Unit: {unit}. Climate(t-{lag}) aligned by calendar year to outcome(t); no future weather. Lag patterns are not proof of delayed agronomic effects.")
         st.subheader("2.1 Main Climate-Outcome Relationships")
         available=[v for v in REGION_ORDER if v in source.region.unique()]
-        highlight_mode=st.selectbox("Region highlighting",["All Regions",*available],key="bp4_scatter_highlight")
+        highlight_mode=st.selectbox("Region highlighting",["All Regions",*available],
+                                    format_func=display_region,key="bp4_scatter_highlight")
         highlighted_region=None if highlight_mode=="All Regions" else highlight_mode
         show_regression=st.checkbox("Show regression line",value=False,key="bp4_scatter_regression",disabled=highlighted_region is None)
         # st.caption("All observations remain visible. A specific region highlights its points and enables its optional OLS line. OLS is a descriptive linear fit even when Spearman is selected; it is not a forecast or causal effect.")
@@ -195,7 +241,7 @@ def render():
                 columns[3].metric("RELATIONSHIP DIRECTION",summary['direction'],border=True)
             if highlighted_region is None:st.caption("Select a region to inspect its correlation statistics.")
             elif pd.isna(summary['coefficient']):st.info(name+": N/A - insufficient valid pairs or a constant input. No regression line is drawn.")
-            else:st.caption(f"{highlighted_region} | {unit} | lag {lag}. Direction follows the coefficient sign, not a significance claim. Serial dependence limits inference.")
+            else:st.caption(f"{display_region(highlighted_region)} | {unit} | lag {lag}. Direction follows the coefficient sign, not a significance claim. Serial dependence limits inference.")
     
         st.subheader("2.2 Regional Climate Sensitivity Comparison")
         st.write("Compare observed climate-outcome associations across regions, not causal sensitivity.")
